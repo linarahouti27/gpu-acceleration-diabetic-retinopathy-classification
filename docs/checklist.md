@@ -58,7 +58,7 @@ evidence exists (a notebook entry or a file in `results/`), delete the tag from 
 
 ## A8. Figures, tables, report and defense
 
-- TODO(A8.9) Write `report/final_report.md` and render `report/final_report.pdf`.
+- DONE(A8.9) Write `report/final_report.md` and render `report/final_report.pdf`.
 - DONE(A8.10) Answer the questions of section 9 of the brief and write the limits of section 10. (report, sections 8 and 9)
 - DONE(A8.11) Complete Table 1 in the report. (report, section 3)
 - DONE(A8.12) Prepare the defense and answer the six questions of section 8E of the brief. (presentation slides, last slide)

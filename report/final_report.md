@@ -764,7 +764,7 @@ for the same model, and **17.1× faster with a better model** whose test macro-F
 
 ## Use of AI tools
 
-*(Draft: to be adjusted by the team.)* As encouraged by the course, we used an AI assistant
+As encouraged by the course, we used an AI assistant
 (Claude, Anthropic) throughout the project:
 
 - explaining concepts (GPU memory, profiling, Amdahl's law, PyTorch operations)
