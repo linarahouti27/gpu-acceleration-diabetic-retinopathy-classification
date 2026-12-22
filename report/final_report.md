@@ -1,8 +1,10 @@
 # GPU Acceleration of a Diabetic Retinopathy Classification Pipeline: Final Report
 
-**Team:** Fatima Zahrae (P1: baseline, official measurements), Ghita (P2: data loading, cache,
-figures), Inès (P3: GPU preprocessing, mixed precision), Lina (P4: GPU filters, model redesign,
-experiments, GPU profiling). *(Add full names.)*
+**Team:**
+- Fatima Zahra Bensaid (P1): baseline, profiling runs, all official measurements
+- Ghita Touil (P2): data loading, decoded-image cache, prefetcher, figures and tables
+- Inès Maach (P3): GPU preprocessing, mixed precision, `channels_last`
+- Lina Rahouti (P4): GPU filters and Numba kernel, model redesign and experiments, GPU profiling
 
 All official measurements were made on one laptop (Table 1). Exploratory runs on Google Colab
 (Tesla T4) are kept in `results/colab_t4/`. They guided some decisions, but no number in this

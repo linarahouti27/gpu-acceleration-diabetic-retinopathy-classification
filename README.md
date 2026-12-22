@@ -6,7 +6,9 @@ Brief: [`Project_GPU_Acceleration_2026_V1.pdf`](Project_GPU_Acceleration_2026_V1
 **Start here: [`ASSIGNMENTS.md`](ASSIGNMENTS.md).** It lists every step in order, with checks and
 questions. You have two weeks, end-to-end run and final report included.
 
-**Team members:** TODO(A8.7) replace with your names
+**Team members:** Fatima Zahra Bensaid (P1: baseline, official measurements), Ghita Touil (P2: data
+loading, cache, figures), Inès Maach (P3: GPU preprocessing, mixed precision), Lina Rahouti (P4: GPU
+filters, model redesign, experiments, GPU profiling).
 
 ## What you will do
 
@@ -53,7 +55,8 @@ results/         everything the scripts produce (commit the small json/csv/md/pn
 
 ## Environment setup
 
-TODO(A8.8): keep this section correct for your machine and add the compatibility issues you hit.
+Official measurements: Windows 11, Python 3.12.10, PyTorch 2.11.0+cu128, CUDA 12.8, cuDNN 9.19,
+NumPy 2.5.4, on an RTX 3050 6 GB Laptop GPU with 8 GB of RAM (`environment/hardware_software.md`).
 
 ```powershell
 python -m venv .venv
@@ -66,6 +69,20 @@ python -c "import torch; print(torch.cuda.is_available())"
 
 Conda users (Linux): `conda env create -f environment/environment.yml`, activate it, then run the
 `pip install torch torchvision --index-url ...` line above.
+
+**Known compatibility issues (what we hit):**
+- **Numba CUDA kernel (`src/filters_numba.py`):** the built-in CUDA target of `numba` failed to compile
+  the kernel on Windows ("Signature mismatch"), and `numba-cuda` 0.30.4 refers to `np.row_stack`,
+  removed in NumPy 2.5. The file puts `np.row_stack` back before importing Numba, but the kernel still
+  did not run on the official laptop: its results come from Colab (Tesla T4). Without Numba, the
+  benchmark skips that row and the test is skipped.
+- **`torch.compile`** needs Triton, which is not available on Windows: `src/train.py` skips it there.
+- **Memory limits on an 8 GB RAM / 6 GB GPU laptop:** 4 DataLoader workers with batch 64 ran out of
+  RAM, and batch 128 ran out of GPU memory. The configs use 2 workers and batch 32.
+- **Windows DataLoader workers** start with `spawn`: transforms must be picklable (classes, no
+  lambdas), and the first epoch pays the worker start-up.
+- **`channels_last` with ResNet-18** (AMP, cuDNN 9.19, RTX 3050) was 6.3x slower, because of slow
+  half-precision batch-norm kernels: it is off in `configs/final_resnet18.yaml`.
 
 ## Dataset
 
