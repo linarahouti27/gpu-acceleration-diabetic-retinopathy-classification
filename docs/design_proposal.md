@@ -1,7 +1,7 @@
 # Design proposal
 
-TODO(A3.6): DRAFT by P4 (Lina) & P3 (Inès), 2026-11-14, to be completed and agreed by the whole team
-at the design meeting; remove this tag once agreed. One row per planned optimization. Every row must
+Written by P4 (Lina) & P3 (Inès), 2026-11-14, and followed by the team for the implementation
+(report, section 5). One row per planned optimization. Every row must
 point to a measurement in `results/`.
 
 Written after the baseline profile (P1, `results/profile_stages.json`). Following the compressed

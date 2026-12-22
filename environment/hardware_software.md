@@ -1,8 +1,7 @@
 # Hardware and software (Table 1)
 
-TODO(A1.2): run `python scripts/record_env.py`, then copy the values from
-`results/environment.json` into this table. Add anything the script does not record
-(power mode, laptop on battery or AC, background load, CPU/GPU temperature if you have it).
+Recorded by P1 with `python scripts/record_env.py` (`results/environment.json`), plus the settings the
+script does not record (disk, power mode). All official runs: laptop plugged in, no other program open.
 
 | Item | Value |
 |---|---|

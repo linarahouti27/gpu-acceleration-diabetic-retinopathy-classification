@@ -13,8 +13,8 @@ data:
   num_classes: 5
   train_frac: 0.70
   val_frac: 0.15
-  batch_size: 32            # TODO(A6.7): update after P1's batch-size tuning
-  num_workers: 2            # TODO(A5.8): update after P1's workers sweep
+  batch_size: 32            # A6.7: 64 not faster (416 vs 410 img/s, within noise), 128 ran out of GPU memory (results/sweep_workers.csv)
+  num_workers: 2            # A5.8: in the best tier; 4 workers ran out of RAM with batch 64 (results/sweep_workers.csv)
   cache_dir: data/cache     # A3: decoded uint8 cache (P1's A3.5: loading ~1000x faster)
   prefetch_factor: 2        # A5.1: batches each worker keeps ready
   prefetch_gpu: true        # A5.2, A5.5: overlap the host-to-device copy with compute
