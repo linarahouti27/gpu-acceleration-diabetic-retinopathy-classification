@@ -6,12 +6,9 @@
 - Inès Maach (P3): GPU preprocessing, mixed precision, `channels_last`
 - Lina Rahouti (P4): GPU filters and Numba kernel, model redesign and experiments, GPU profiling
 
-All official measurements were made on one laptop (Table 1). Exploratory runs on Google Colab
-(Tesla T4) are kept in `results/colab_t4/`. They guided some decisions, but no number in this
-report's tables comes from them unless it is marked "Colab". Every number points to a file in
-`results/` or to an entry of `docs/lab_notebook.md`.
-
 ## 1. Abstract and objectives
+
+### 1.1 Abstract
 
 We profiled and accelerated a CPU reference pipeline that classifies retinal fundus images into
 five diabetic retinopathy grades (FDR26 dataset, 2,999 images). Profiling one baseline epoch showed
@@ -36,9 +33,41 @@ made ResNet-18 **6.3× slower** on this GPU (38.8 s per epoch), because the half
 batch-normalization kernels in NHWC layout took 89% of the GPU time. We found this only by
 re-profiling, and we removed it from the final configuration.
 
+### 1.2 Objectives
+
+Following the brief, the project had five objectives:
+
+1. **Measure and verify the CPU baseline**, and identify its bottlenecks with profiling evidence.
+2. **Redesign and accelerate the pipeline on the GPU**, changing one factor at a time and justifying
+   each change by a measurement.
+3. **Validate and benchmark fairly**: correctness tests, warm-up, synchronization, repeated runs and
+   variability.
+4. **Re-profile the optimized pipeline**, and separate the gains due to GPU execution, to
+   algorithmic redesign and to the learning method.
+5. **Improve classification quality** with a justified model redesign, evaluated on a test set
+   used only once.
+
+### 1.3 Origin of the numbers
+
+All official measurements were made on one laptop (Table 1). Exploratory runs on Google Colab
+(Tesla T4) are kept in `results/colab_t4/`. They guided some decisions, but no number in this
+report's tables comes from them unless it is marked "Colab". Every number points to a file in
+`results/` or to an entry of `docs/lab_notebook.md`.
+
+### 1.4 Structure of the report
+
+Section 2 describes the task, the dataset and the CPU reference pipeline, and section 3 the
+experimental environment. Section 4 profiles the baseline and identifies its bottlenecks. Section 5
+presents each redesign and optimization decision, and section 6 the benchmarking methodology.
+Section 7 gives the results: stage-level and end-to-end speedups, ablation, re-profiling and
+classification quality. Section 8 discusses them critically, section 9 states the limits and
+threats to validity, and section 10 concludes.
+
 ## 2. Problem and pipeline description
 
-**Task and data.** Five-class classification of diabetic retinopathy grades (0 to 4) from colour
+### 2.1 Task and dataset
+
+Five-class classification of diabetic retinopathy grades (0 to 4) from colour
 fundus photographs (FDR26). The archive contains **2,999 images**, not the 3,000 the brief
 describes: image `2T2SALA702` is listed in the metadata but missing. The classes are **not
 balanced** (504 / 701 / 583 / 632 / 579 images per grade), so we use **macro-F1** as the main
@@ -46,7 +75,10 @@ quality metric. The data is split by **patient** (70 / 15 / 15%, `split_seed` 42
 training, 425 validation and 458 test images** (1,342 / 287 / 289 patients). No patient appears in
 two splits (checked in A1.4), so near-identical images of the same eye cannot inflate the scores.
 
-**CPU reference implementation** (`src/`, `configs/baseline.yaml`, diagram in `docs/pipeline.md`):
+### 2.2 CPU reference implementation
+
+The reference code (`src/`, `configs/baseline.yaml`, diagram in `docs/pipeline.md`) has five
+modules:
 
 | Module | Stage | Implementation |
 |---|---|---|
@@ -56,11 +88,15 @@ two splits (checked in A1.4), so near-identical images of the same eye cannot in
 | D | Augmentation | random horizontal flip and rotation (±10°), on the fly, training split only (off in the baseline) |
 | E | Training / evaluation | `ReferenceCNN` (3 conv blocks + MLP head, 0.62 M parameters, 1.01 GFLOPs per image), AdamW, cross-entropy, 5 epochs, batch 32, 2 DataLoader workers; `evaluate.py` on the test split |
 
+### 2.3 Training and evaluation protocol
+
 Each training epoch processes 66 batches of 32 images (2,112 images, `drop_last`), then validates
 on the 425 validation images. The best epoch, chosen on validation macro-F1, is saved, and only
 that checkpoint is evaluated on the test set.
 
 ## 3. Experimental environment (Table 1)
+
+### 3.1 Hardware and software
 
 **Table 1: Hardware and software configuration** (`results/environment.json`,
 `environment/hardware_software.md`)
@@ -75,6 +111,13 @@ that checkpoint is evaluated on the test set.
 | Driver / CUDA / cuDNN | 617.42 / 12.8 / 9.19.0 |
 | Python / PyTorch / torchvision | 3.12.10 / 2.11.0+cu128 / 0.26.0+cu128 |
 | NumPy / OpenCV / scikit-learn / Pillow | 2.5.4 / 5.0.0 / 1.9.1 / 13.0.0 |
+
+### 3.2 Data, training and measurement settings
+
+**Table 1 (continued): Data, training and measurement settings**
+
+| Item | Value |
+|---|---|
 | Image resolution / batch size / workers | 224 × 224 / 32 / 2 |
 | Splits | 2,116 / 425 / 458 images, patient-level, `split_seed` 42 (identical in every run) |
 | Training | 5 epochs; AdamW, no weight decay; lr 0.001 (reference CNN), 0.0001 (ResNet-18); seeds 42, 43, 44 for repeated runs |
@@ -83,7 +126,9 @@ that checkpoint is evaluated on the test set.
 
 ## 4. Baseline profiling
 
-**Methodology.** We used three tools, each for a different question:
+### 4.1 Profiling methodology
+
+We used three tools, each for a different question:
 
 1. **Per-stage timers on one profiled CPU epoch** (`benchmarks/profile_baseline.py`, cProfile,
    `num_workers=0` so that all work runs in the profiled process): where does an epoch go?
@@ -95,7 +140,9 @@ that checkpoint is evaluated on the test set.
 Stage costs per image come from `benchmarks/benchmark_stages.py` (64 images, warm-up, repeats). CPU
 and memory use come from the training monitor (`results/baseline/resources.csv`).
 
-**Time distribution** (Figure 1, `results/profile_stages.json`, one profiled epoch of 167.7 s):
+### 4.2 Time distribution
+
+One profiled CPU epoch of 167.7 s (Figure 1, `results/profile_stages.json`):
 
 | Rank | Stage | Time (s) | % of epoch | Amdahl bound 1/(1−p) | Evidence |
 |---|---|---|---|---|---|
@@ -110,7 +157,7 @@ and memory use come from the training monitor (`results/baseline/resources.csv`)
 *Figure 1: Share of each stage in one profiled CPU baseline epoch (light bars: the parts of
 preprocessing).*
 
-**Bottlenecks identified.**
+### 4.3 Bottlenecks identified
 
 - **Loading is the principal bottleneck.** Every epoch decodes the original full-resolution
   photographs again, then shrinks them to 224 × 224. This happens before any network computation
@@ -125,6 +172,8 @@ preprocessing).*
   the PyTorch profiler measured **88.7% GPU idle time**: 75 ms of GPU kernels per 689 ms training
   step. The GPU was waiting for the CPU to decode images. Each step also copied 19.3 MB of float32
   images (2.6 ms) to the GPU (`results/torch_profiler_baseline_rtx3050/`).
+
+### 4.4 Baseline reference measurements
 
 The profiled epoch (167.7 s) is longer than a real baseline epoch (105.9 s) because
 `num_workers=0` removes the overlap between loading and training, and cProfile adds overhead. We
@@ -317,16 +366,22 @@ had kept an epoch 0.02 F1 below the best.
 
 ## 6. Benchmarking methodology
 
+### 6.1 Machine and synchronization
+
 - **Same machine and conditions** for every official CPU and GPU number (Table 1): plugged in, same
   power mode, no other program running. Colab drafts were never mixed into the comparisons.
 - **Synchronization.** All GPU timings use `GpuTimer` (`src/utils.py`), which calls
   `torch.cuda.synchronize()` before starting and before stopping the clock. Without it,
   asynchronous kernel launches would be timed instead of their execution.
+### 6.2 Warm-up, cold and steady epochs
+
 - **Warm-up.**
   - Stage benchmarks discard 2 warm-up runs (1 for the training step) before timing.
   - Training runs report **epoch 0 as the cold epoch** (CUDA context, cuDNN autotuning, first file
     reads) and the **mean of epochs 1–4 as the steady epoch**.
   - The profiler discards 5 warm-up steps and records 15.
+### 6.3 Timing boundaries
+
 - **Timing boundaries.**
   - *Stage benchmarks* (`benchmarks/benchmark_stages.py`): one batch of 64 training images per
     stage, 5 repeats (3 for training and inference).
@@ -337,6 +392,8 @@ had kept an epoch 0.02 F1 below the best.
   - *Training runs:* `train_time_s` covers the whole training loop of an epoch, including waiting
     for the loader and all host-to-device copies, and `val_time_s` the validation pass. The *steady
     epoch* is training + validation, and the *wall time* is the whole run including setup.
+### 6.4 Repetitions and variability
+
 - **Repetitions and variability.** The CPU baseline and the final configuration were each run 3
   times (seeds 42, 43, 44), reported as mean ± sample standard deviation. Ablation and exploration
   runs are single runs, and we compare them against the seed-to-seed spread above. The protocol
@@ -346,6 +403,8 @@ had kept an epoch 0.02 F1 below the best.
 - **GPU idle fraction** (profiler): 1 − (union of the GPU kernel and copy intervals) / (profiled
   wall time). Overlapping kernels are counted once, and the profiler's own step markers are
   excluded.
+### 6.5 Test set and correctness checks
+
 - **Test set:** used **once** per final model (`src/evaluate.py`), never for any decision.
 - **Correctness checks:**
   - `tests/test_cpu_gpu_equivalence.py`: preprocessing and filters within tolerances.
@@ -576,7 +635,9 @@ Figure 3 shows the trade-off:
 
 ## 8. Discussion and critical analysis
 
-**Why did some stages benefit more than others?** Gains follow the amount of independent,
+### 8.1 Why some stages benefited more than others
+
+Gains follow the amount of independent,
 regular work per byte moved:
 
 - **Training and inference** (many large convolutions) gain 8–10× in fp32 and 15–19× with AMP.
@@ -590,7 +651,7 @@ regular work per byte moved:
 - **CLAHE** goes from a tie at batch 1 to 13–15× at batch 32. Batching amortizes the launch
   overhead.
 
-**Did transfer, launch or synchronization overhead reduce the gains?**
+### 8.2 Transfer, launch and synchronization overhead
 
 - **Transfers:** they were reduced at the source, by copying uint8 instead of float32 (4× fewer
   bytes) from pinned memory. They are now about 1% of a step, which is why the prefetcher brought no
@@ -598,7 +659,9 @@ regular work per byte moved:
 - **Launch overhead:** visible at small batch sizes (CLAHE and median at batch 1).
 - **One-time costs** dominate the short runs: the cold epoch is half of the final run's wall time.
 
-**Did the bottleneck shift?** Yes, twice:
+### 8.3 Shift of the bottleneck
+
+The bottleneck shifted twice:
 
 1. The cache removed decoding, which made training and then CPU preprocessing the next limits.
    Hence the 1.6× from GPU preprocessing, a stage that was 3.4% of the baseline.
@@ -607,14 +670,16 @@ regular work per byte moved:
 For ResNet-18, re-profiling found a new, unexpected bottleneck (batch normalization in NHWC) that
 no prediction had anticipated.
 
-**Was the isolated improvement reflected end-to-end?** Only partly, and only in combination:
+### 8.4 Isolated versus end-to-end gains
+
+Isolated improvements were reflected end-to-end only partly, and only in combination:
 
 - **The GPU alone:** 9–19× on the training step but **1.9×** end-to-end, because the GPU was
   starved (Amdahl, p = 0.32 for training).
 - **The cache alone:** bounded at 2.7×.
 - **Together:** 29.7×, close to the Amdahl estimate from the measured stage speedups (about 33×).
 
-**Algorithmic vs hardware gains:**
+### 8.5 Algorithmic versus hardware gains
 
 | Gain | Type |
 |---|---|
@@ -625,7 +690,7 @@ no prediction had anticipated.
 
 The largest single contribution, the cache, is algorithmic and would help on any machine.
 
-**Classification quality:**
+### 8.6 Classification quality
 
 - **Did preprocessing preserve retinal structures?** GPU CLAHE is not bit-identical to OpenCV but
   stays within the tested tolerance, and quality is unchanged when CLAHE is moved to the GPU
@@ -640,7 +705,7 @@ The largest single contribution, the cache, is algorithmic and would help on any
   selection used only the validation split. The test set was evaluated once per final model, after
   all decisions were taken.
 
-**Engineering trade-offs:**
+### 8.7 Engineering trade-offs
 
 - **Storage and memory:** the cache costs 451 MB of disk. AMP *reduces* GPU memory. The tight
   resource was the laptop's 8 GB of RAM (workers, pinned memory), not the GPU.
@@ -733,12 +798,14 @@ Within the project's duration we did not:
 
 ## 10. Conclusion and future work
 
-**Contribution.** We turned a CPU pipeline running at 23.5 training images per second into a GPU
+### 10.1 Contribution
+
+We turned a CPU pipeline running at 23.5 training images per second into a GPU
 pipeline running at 662 (reference CNN) or 370 (ResNet-18). The steady epoch is **29.7× faster**
 for the same model, and **17.1× faster with a better model** whose test macro-F1 rose from 0.288 to
 0.518.
 
-**Strongest evidence:**
+### 10.2 Strongest evidence
 
 1. **The profile:** loading was 63.5% of the epoch and the GPU was 88.7% idle.
 2. **The device-only run:** 1.9×. A GPU alone does not fix a data-bound pipeline.
@@ -746,7 +813,7 @@ for the same model, and **17.1× faster with a better model** whose test macro-F
 4. **The re-profiles:** the GPU went from 89% idle to 84% busy, and they exposed a format choice
    that slowed ResNet-18 down 6.3×.
 
-**Lessons learned:**
+### 10.3 Lessons learned
 
 - **Measure before optimizing.** All four of us predicted the wrong bottleneck.
 - **Accelerating a stage is not accelerating the application** (Amdahl).
@@ -754,7 +821,7 @@ for the same model, and **17.1× faster with a better model** whose test macro-F
   and hurt another.
 - **Re-profile after every major change.**
 
-**Next steps:**
+### 10.4 Future work
 
 - re-profile the final configuration
 - confirm augmentation and longer training with several seeds
@@ -764,7 +831,7 @@ for the same model, and **17.1× faster with a better model** whose test macro-F
 
 ## Use of AI tools
 
-*(Draft: to be adjusted by the team.)* As encouraged by the course, we used an AI assistant
+As encouraged by the course, we used an AI assistant
 (Claude, Anthropic) throughout the project:
 
 - explaining concepts (GPU memory, profiling, Amdahl's law, PyTorch operations)
