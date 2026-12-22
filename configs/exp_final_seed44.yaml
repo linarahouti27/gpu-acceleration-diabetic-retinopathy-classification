@@ -13,8 +13,8 @@ data:
   num_classes: 5
   train_frac: 0.70
   val_frac: 0.15
-  batch_size: 32            # TODO(A6.7): update after P1's batch-size tuning
-  num_workers: 2            # TODO(A5.8): update after P1's workers sweep
+  batch_size: 32            # A6.7: 64 not faster (416 vs 410 img/s, within noise), 128 ran out of GPU memory (results/sweep_workers.csv)
+  num_workers: 2            # A5.8: in the best tier; 4 workers ran out of RAM with batch 64 (results/sweep_workers.csv)
   cache_dir: data/cache     # A3: decoded uint8 cache (P1's A3.5: loading ~1000x faster)
   prefetch_factor: 2        # A5.1: batches each worker keeps ready
   prefetch_gpu: true        # A5.2, A5.5: overlap the host-to-device copy with compute
@@ -30,7 +30,7 @@ train:
   epochs: 5
   lr: 0.0001                # A6.9: lr 0.001 is unstable for the pretrained network
   amp: true                 # A6.1: mixed precision
-  channels_last: false       # A6.2: measured with AMP: 1.75x on Colab (P3)
+  channels_last: false       # A6.2: off for ResNet-18: 38.8 s -> 6.18 s per epoch on the RTX 3050 (slow half-precision NHWC batch norm in cuDNN; results/A75_final_r1..r3 vs final_r1..r3)
   compile: false            # A6.3: torch.compile needs Triton, not available on Windows
   weight_decay: 0.0
   label_smoothing: 0.0

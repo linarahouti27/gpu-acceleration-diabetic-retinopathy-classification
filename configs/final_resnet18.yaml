@@ -30,7 +30,7 @@ train:
   epochs: 5
   lr: 0.0001                # A6.9: lr 0.001 is unstable for the pretrained network
   amp: true                 # A6.1: mixed precision
-  channels_last: false       # A6.2: measured with AMP: 1.75x on Colab (P3)
+  channels_last: false       # A6.2: off for ResNet-18: 38.8 s -> 6.18 s per epoch on the RTX 3050 (slow half-precision NHWC batch norm in cuDNN; results/A75_final_r1..r3 vs final_r1..r3)
   compile: false            # A6.3: torch.compile needs Triton, not available on Windows
   weight_decay: 0.0
   label_smoothing: 0.0
