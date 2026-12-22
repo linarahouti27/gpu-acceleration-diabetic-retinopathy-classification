@@ -1,56 +1,61 @@
 # GPU Acceleration of a Diabetic Retinopathy Classification Pipeline
 
-Engineering project, 2nd year: GPU programming and performance optimization.
-Brief: [`Project_GPU_Acceleration_2026_V1.pdf`](Project_GPU_Acceleration_2026_V1.pdf).
+Engineering project, 2nd year, ENSIAS (Université Mohammed V de Rabat): GPU programming and
+performance optimization. Supervised by **Pr Noureddine Kerzazi**.
 
-**Start here: [`ASSIGNMENTS.md`](ASSIGNMENTS.md).** It lists every step in order, with checks and
-questions. You have two weeks, end-to-end run and final report included.
+We profiled a CPU pipeline that grades diabetic retinopathy (five classes) on fundus photographs,
+found where it loses its time, then redesigned and accelerated it on the GPU without losing
+classification quality, following the loop **profile, hypothesize, optimize, validate,
+re-profile**.
 
-**Team members:** Fatima Zahra Bensaid (P1: baseline, official measurements), Ghita Touil (P2: data
-loading, cache, figures), Inès Maach (P3: GPU preprocessing, mixed precision), Lina Rahouti (P4: GPU
-filters, model redesign, experiments, GPU profiling).
+- **Final report:** [`report/final_report.pdf`](report/final_report.pdf) (source: [`report/final_report.md`](report/final_report.md))
+- **Project brief:** [`Project_GPU_Acceleration_2026_V1.pdf`](Project_GPU_Acceleration_2026_V1.pdf), step-by-step tasks in [`ASSIGNMENTS.md`](ASSIGNMENTS.md)
+- **Lab notebook** (every experiment: question, prediction, result, decision): [`docs/lab_notebook.md`](docs/lab_notebook.md)
 
-## What you will do
+## Team
 
-The repository holds a working CPU pipeline that grades diabetic retinopathy (five classes) on
-3,000 fundus images. It is correct and slow. Your job is to find out why, then make every stage
-faster: loading, preprocessing, filtering, augmentation, training and evaluation.
-
-The loop you repeat for each change: **profile, hypothesize, optimize, validate, re-profile.**
-You write a prediction in `docs/lab_notebook.md` before each experiment, run it, and explain the
-result. Your report only states numbers that come from files in `results/`.
-
-| Days | You | You produce |
+| | Member | Main parts |
 |---|---|---|
-| 1-3 | run and profile the CPU baseline | a measured bottleneck breakdown |
-| 3-6 | redesign loading, write GPU preprocessing and filters | decoded-image cache, batched GPU kernels |
-| 7-10 | build the end-to-end input pipeline and accelerate training | prefetching, mixed precision, a justified model choice |
-| 11-14 | benchmark, profile the GPU, write up | five figures, the tables, the report, the defense |
+| P1 | Fatima Zahra Bensaid | CPU baseline, profiling runs, all official measurements on the RTX 3050 laptop |
+| P2 | Ghita Touil | data loading: decoded-image cache, DataLoader options, CUDA prefetcher; figures and tables |
+| P3 | Inès Maach | GPU preprocessing (CLAHE, crop, normalization, augmentation), mixed precision, `channels_last` |
+| P4 | Lina Rahouti | GPU filters and custom Numba CUDA kernel, model redesign (ResNet-18) and experiments, GPU profiling |
 
-Code you have to write is marked `TODO(A<n>.<m>)`. `python scripts/progress.py` lists what is
-left, and `python -m pytest tests -v` checks what you have done. Tests that need a GPU are skipped
-on machines without CUDA, so you need a CUDA machine to validate the GPU parts.
+## Results at a glance
 
-## Your first hour
+All official numbers come from one laptop (Intel i5-13420H, RTX 3050 6 GB Laptop GPU, 8 GB RAM,
+Windows 11). Steady epoch = mean of epochs 1 to 4, training + validation.
 
-1. Read the brief, then `ASSIGNMENTS.md` up to A2.
-2. Set up the environment and download the dataset (below).
-3. Run `python scripts/progress.py` and `python -m pytest tests -v` to see the starting state.
-4. Start A1 (listed in `docs/checklist.md`): environment, data, hardware table, baseline run.
+| Configuration | Model | Steady epoch | Speedup | Test macro-F1 |
+|---|---|---|---|---|
+| CPU baseline (3 runs) | reference CNN | 105.9 ± 5.8 s | 1× | 0.288 |
+| Baseline on GPU, unchanged pipeline | reference CNN | 55.9 s | 1.9× | — |
+| Optimized pipeline | reference CNN | 3.57 s | **29.7×** | — |
+| **Final** (3 runs) | ResNet-18 | **6.18 ± 0.02 s** | **17.1×** | **0.518** |
 
-## Layout
+- **Principal bottleneck:** image loading (decoding the full-resolution photos at every epoch) was
+  63.5% of a baseline epoch, and the GPU was idle 88.7% of the time.
+- **Largest gain:** the decoded-image cache. Removing it makes the optimized epoch 16 to 21 times
+  slower. The GPU alone, without the redesign, gives only 1.9×.
+- **Main negative result:** `channels_last` made ResNet-18 6.3× slower on this GPU (slow
+  half-precision batch-norm kernels in cuDNN), so it is off in the final configuration.
+- **Quality:** test macro-F1 rose from 0.288 to 0.518 thanks to the pretrained ResNet-18. The
+  performance optimizations do not change quality beyond the seed-to-seed noise.
+
+## Repository layout
 
 ```
-ASSIGNMENTS.md   what to do, step by step
-configs/         baseline.yaml (given), optimized.yaml (yours)
-src/             CPU pipeline (given) and GPU modules (yours)
-benchmarks/      profiling and benchmark scripts (CPU parts given, GPU parts yours)
-tests/           automatic checks for your implementations
-scripts/         prepare_fdr26 (dataset), record_env, progress, make_figures (yours)
-docs/            checklist, lab notebook, design proposal, pipeline diagram
-report/          report outline
+configs/         baseline.yaml, optimized.yaml, final_resnet18.yaml, exp_*.yaml (one change each)
+src/             data loading and cache, CPU and GPU preprocessing, filters (PyTorch and Numba),
+                 models, training, evaluation, CUDA prefetcher
+benchmarks/      profiling (cProfile, PyTorch profiler), stage, end-to-end and micro-benchmarks
+tests/           CPU/GPU equivalence, data pipeline and preprocessing tests
+scripts/         dataset preparation, environment record, figures, report PDF, progress check
+results/         one folder per run (history.json, metrics.json, resources.csv), CSV benchmarks,
+                 profiler summaries, figures/; results/colab_t4/ holds exploratory Colab drafts
+docs/            lab notebook, design proposal, pipeline diagram, checklist
+report/          final report (Markdown and PDF), assets/ (logos)
 environment/     environment.yml, hardware_software.md (Table 1)
-results/         everything the scripts produce (commit the small json/csv/md/png files)
 ```
 
 ## Environment setup
@@ -70,7 +75,56 @@ python -c "import torch; print(torch.cuda.is_available())"
 Conda users (Linux): `conda env create -f environment/environment.yml`, activate it, then run the
 `pip install torch torchvision --index-url ...` line above.
 
-**Known compatibility issues (what we hit):**
+Without CUDA the code runs on the CPU and the GPU tests are skipped. Reproducing the GPU results
+needs an NVIDIA GPU.
+
+## Dataset
+
+FDR26 (Zenodo [10.5281/zenodo.20605487](https://doi.org/10.5281/zenodo.20605487), CC-BY-4.0).
+
+```powershell
+python scripts/prepare_fdr26.py --download
+```
+
+This creates `data/dr_dataset/<grade 0-4>/<patient>_<index>.<ext>`. The text before the last `_`
+is the patient id; `split_by_patient` keeps each patient in one split. To use another location,
+change `data.root` in the configs.
+
+The archive contains **2,999 images** (one image listed in the metadata is missing), and the five
+grades are **not balanced** (504 / 701 / 583 / 632 / 579 images), so macro-F1 is the main quality
+metric. The fixed patient-level split gives 2,116 training, 425 validation and 458 test images.
+
+## Reproducing the results
+
+The first GPU run builds the decoded-image cache in `data/cache/` (about 451 MB, built once).
+
+| Step | Command |
+|---|---|
+| CPU baseline | `python src/train_cpu.py` |
+| Baseline on the GPU (device effect) | `python src/train.py --config configs/baseline.yaml --device cuda --run baseline_gpu --monitor` |
+| Optimized pipeline (reference CNN) | `python src/train.py --config configs/optimized.yaml --device cuda --run optimized --monitor` |
+| Ablation, one optimization off | `python src/train.py --config configs/exp_<name>_off.yaml --device cuda --run exp_<name>_off` (`cache`, `amp`, `gpupre`, `channelslast`, `prefetchgpu`) |
+| Redesign experiments | `python src/train.py --config configs/exp_<name>.yaml --device cuda --run exp_<name>` |
+| Final model, 3 seeds | `python src/train.py --config configs/final_resnet18.yaml --device cuda --run final_r1`, then `exp_final_seed43.yaml` (`final_r2`) and `exp_final_seed44.yaml` (`final_r3`) |
+| Test-set evaluation (once) | `python src/evaluate.py --config configs/final_resnet18.yaml --run final_r1 --device cuda` |
+| Profile the baseline (CPU) | `python benchmarks/profile_baseline.py` |
+| GPU profile | `python benchmarks/profile_gpu.py --config configs/optimized.yaml --out results/<name>` |
+| Stage timings (Table 2) | `python benchmarks/benchmark_stages.py --n 64` |
+| End-to-end protocol | `python benchmarks/benchmark_end_to_end.py --epochs 2 --repeats 3` |
+| Figures and tables | `python scripts/make_figures.py` |
+| Report PDF | `python scripts/build_report.py` (needs pandoc, Node.js Playwright, pypdf, reportlab) |
+| Tests | `python -m pytest tests -v` |
+| Environment record | `python scripts/record_env.py` |
+
+Outputs: `results/<run>/history.json`, `results/<run>/metrics.json`,
+`results/<run>/resources.csv` (with `--monitor`), `checkpoints/<run>/best.pt`.
+
+Measurement conditions for comparable numbers: laptop plugged in, the same power mode, no other
+program running. Each GPU timing is synchronized with `torch.cuda.synchronize()` (see
+`src/utils.py`, `GpuTimer`).
+
+## Known compatibility issues
+
 - **Numba CUDA kernel (`src/filters_numba.py`):** the built-in CUDA target of `numba` failed to compile
   the kernel on Windows ("Signature mismatch"), and `numba-cuda` 0.30.4 refers to `np.row_stack`,
   removed in NumPy 2.5. The file puts `np.row_stack` back before importing Numba, but the kernel still
@@ -84,41 +138,7 @@ Conda users (Linux): `conda env create -f environment/environment.yml`, activate
 - **`channels_last` with ResNet-18** (AMP, cuDNN 9.19, RTX 3050) was 6.3x slower, because of slow
   half-precision batch-norm kernels: it is off in `configs/final_resnet18.yaml`.
 
-## Dataset
-
-FDR26: 3,000 images, 1,918 patients, grades 0-4
-(Zenodo [10.5281/zenodo.20605487](https://doi.org/10.5281/zenodo.20605487), CC-BY-4.0).
-
-```powershell
-python scripts/prepare_fdr26.py --download
-```
-
-This creates `data/dr_dataset/<grade 0-4>/<patient>_<index>.<ext>`. The text before the last `_`
-is the patient id; `split_by_patient` keeps each patient in one split. To use another location,
-change `data.root` in the configs.
-
-## Commands
-
-| Task | Command |
-|---|---|
-| Progress check | `python scripts/progress.py` |
-| Tests | `python -m pytest tests -v` |
-| CPU baseline | `python src/train_cpu.py` |
-| Evaluate a run | `python src/evaluate.py --config configs/baseline.yaml --run baseline --device cpu` |
-| Any config/device | `python src/train.py --config configs/NAME.yaml --device cuda --run NAME [--monitor]` |
-| Profile the baseline | `python benchmarks/profile_baseline.py` |
-| Stage timings | `python benchmarks/benchmark_stages.py` |
-| End-to-end timings | `python benchmarks/benchmark_end_to_end.py --epochs 2 --repeats 3` |
-| GPU profile | `python benchmarks/profile_gpu.py` |
-| Environment record | `python scripts/record_env.py` |
-| Figures | `python scripts/make_figures.py` |
-
-Outputs: `results/<run>/history.json`, `results/<run>/metrics.json`,
-`results/<run>/resources.csv` (with `--monitor`), `checkpoints/<run>/best.pt`.
-
 ## Notes
 
-- Windows DataLoader workers use `spawn`: transforms must be picklable (no lambdas).
-- Without CUDA the code runs on the CPU and the GPU tests are skipped. A4 to A7 need an NVIDIA
-  GPU (a lab machine or a cloud GPU is fine).
 - This is an educational benchmark, not a diagnostic tool.
+- `python scripts/progress.py` checks that no `TODO(A<n>.<m>)` step of the assignment is left.
