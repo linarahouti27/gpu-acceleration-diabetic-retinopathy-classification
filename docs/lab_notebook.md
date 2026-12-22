@@ -266,6 +266,27 @@ print(f'GPU preprocessing: {gpu_bytes/1e9:.2f} GB/epoch over PCIe (4x less)')
 - **Prediction:** Preprocessing (CLAHE, cropping, and normalization) is expected to account for the largest share of the execution time per epoch, due to CPU color space conversions and the initial absence of caching.
 - **Justification:** Sequential OpenCV operations block the pipeline before the forward pass even begins.
 
+### A2.5 Per-stage CPU times on the same 64 images (P1: fatima zahrae)   date: 2026-11-20
+Config / commit:      configs/baseline.yaml, commit $commit
+Question:             How long does each stage take on the same 64 images (CPU), and which stage is the largest?
+Prediction:           see the entry "A2.3 Prediction" (ranking written before the run).
+Command:              run 1 (12 Nov): python benchmarks/benchmark_stages.py --n 64   (results/timing.csv)
+                      run 2 (19 Nov): python benchmarks/benchmark_stages.py --config configs/baseline.yaml --n 64 --repeats 3 --out results/A35_nocache.csv
+Result:               mean ms for 64 images (std), then ms per image:
+                        stage             run 1 (12 Nov)           run 2 (19 Nov)         change
+                        loading           2490.8 (290.2)  38.9     1959.5 (27.6)   30.6    -21%
+                        preprocessing      214.7 (17.6)    3.35     126.0 (3.9)     1.97   -41%
+                        filter_gaussian     21.7 (4.0)     0.34      16.3 (0.6)     0.25   -25%
+                        filter_median       44.7 (3.5)     0.70      40.0 (0.7)     0.62   -11%
+                        filter_green         6.8 (0.3)     0.11       6.1 (0.8)     0.09   -11%
+                        filter_contrast    132.0 (17.6)    2.06     111.6 (4.0)     1.74   -15%
+                        augmentation        27.8 (1.5)     0.43      20.0 (0.8)     0.31   -28%
+                        train_step        1631.3 (167.6)  25.5     1514.9 (119.6)  23.7     -7%
+                        inference          413.4 (9.7)     6.46     392.7 (9.4)     6.14    -5%
+                      Other measurements of loading per image: epoch profile 50.3 ms (106.45 s / 2116 images, cProfile overhead); bench_cache.py no-cache case 54.4 ms.
+Prediction vs result: Loading is the largest stage in both runs (38.9 and 30.6 ms per image), above train_step (25.5 and 23.7), which agrees with the epoch profile (loading 63.5 percent). train_step is forward + backward + optimizer together, so it cannot be compared one to one with my A2.3 ranking, which put loading third and was wrong.
+Explanation:          All nine stages are faster in run 2 (5 to 41 percent) and the spread is much smaller, which points to different machine conditions or code rather than to one stage. benchmark_stages.py was updated by git pull between the two runs, so a code change is one possible cause; I did not check, and I did not find the cause. The ranking is the same in both runs, so it is reliable; the exact milliseconds are not. Loading per image also varies across tools (30.6 to 54.4 ms), so the report must say which measurement each number comes from.
+Decision:             Loading is the first target in every measurement. Use one run consistently in the report (run 2 has the smaller spread) and state it. The Amdahl bound for the top two stages is A2.6.
 ### A2.7: Fine-Grained Profiling with line_profiler
 
 - **Result:** Profiling the `apply_clahe` function revealed that color space conversions account for a significant proportion of its execution time.
@@ -616,7 +637,16 @@ Decision:             Loading is the first target: build the decoded-image cache
   - **Pinned memory is faster** because the driver does not need an extra copy into a fixed staging area first: about 1.9× for float32 on the laptop, about 2.6× on Colab.
   - **The laptop's copies are capped lower** (about 9.4 vs 12 GB/s pinned), probably because its PCIe connection to the GPU is narrower or older than the T4's (to confirm: `nvidia-smi --query-gpu=pcie.link.gen.current,pcie.link.width.current --format=csv` on P1's laptop). The pinned-memory gain is also smaller on the laptop because its faster CPU does the extra staging copy of normal memory faster.
 - **Decision:** the conclusion holds on both machines: copy the batches as uint8 from pinned memory and convert to float on the GPU (P3's design, with P2's `pin_memory`): 6.8× faster than float32 from normal memory on the laptop (batch 32: 3.80 → 0.56 ms). The pinned uint8 batch is small (19 MB at batch 128), so pinning is cheap (PyTorch's `pin_memory` already reuses pinned blocks). Keep it in perspective: the copy was 14% of the GPU's busy time in the baseline profile (A7.2–A7.3), and the GPU is idle 95% of the time, so this matters only once the loading bottleneck is fixed (Amdahl). Second part of A4.14 (copy share of `preprocess_batch_gpu`, with P3's pipeline on Colab T4): at batch size 32, GPU preprocessing (`circular_crop_gpu` + `clahe_gpu` + `normalize_gpu`) takes ~5.25 ms per batch (~0.164 ms/image), while copying the pinned uint8 batch takes 0.427 ms, so the H2D copy accounts for only **~7.5%** of the total GPU preprocessing time (5.68 ms total), compared to **~43.8%** if copying unpinned float32 tensors (4.09 ms copy vs 5.25 ms compute).
-
+### A5.6 Per-stage CPU vs GPU timings on the RTX 3050 (P1: fatima zahrae )   date: 2026-11-25
+Config / commit:      configs/baseline.yaml, commit $commit
+Command:              python benchmarks/_stages_local.py --n 64  (a local copy of benchmark_stages.py where only the filter_median_numba row is wrapped in try/except ImportError; numba is not installed on this machine)
+Result:               mean ms for 64 images, CPU / CUDA / speedup:
+                      preprocessing 135.2 / 24.2 / 5.6x;  filter_gaussian 17.5 / 3.0 / 5.9x;  filter_contrast 111.5 / 29.9 / 3.7x;  augmentation 19.7 / 8.9 / 2.2x
+                      filter_median (PyTorch) 40.5 / 319.0 / 0.13x (GPU 7.9x slower, same direction as the sweep: 4.3x slower at batch 128)
+                      train_step 1438.3 / 141.7 / 10.1x;  with AMP 71.5 / 20.1x;  inference 397.5 / 50.0 / 8.0x;  with AMP 27.4 / 14.5x
+Not usable as speedups: loading cuda 0.17 ms (12309x) only times the cache lookup and does not read the pixels; filter_green cuda 0.009 ms (692x) is a view of the tensor, not a computation. For the loading speedup I use bench_cache.py (no cache 3480 ms, warm 3.4 ms, about 1000x, with the pixels actually read).
+Observation:          this benchmark gives 451 img/s for one GPU train step (895 with AMP), while the real training epochs ran at 55 img/s. The benchmark keeps the batch on the GPU and does not include the data loader, so the gap points to something around the step; the cause is not tested (A7.7).
+Limitation:           filter_median_numba is not measured here (numba-cuda is not compatible with NumPy 2.5.4 on this machine); that column comes only from P4's Colab run. One step per row, 64 images.
 ### A4.16 Checkpoint questions (P3: Inès & P4: Lina)          date: 2026-11-11
 
 1. Why can a GPU kernel be slower than OpenCV on a single 224x224 image?
@@ -889,6 +919,141 @@ Decision:             Enable `amp: true` and `channels_last: true` in `configs/o
   - **Next:** run the same script on `configs/optimized.yaml` once the team's work is merged (official runs on P1's RTX 3050, baseline included), to see whether the idle fraction drops and the bottleneck moves (A7.7).
 - **Prediction for the official run on the RTX 3050 laptop (P1, `results/torch_profiler_baseline_rtx3050/`), written before it:** GPU idle fraction about the same as on Colab (0.95), maybe slightly lower: the laptop's CPU decodes faster (shorter waits between batches) and its GPU computes more slowly (longer bursts of work), and both push the idle fraction down, but loading still dominates.
  
+
+
+### A7.5 Prediction: benchmark protocol on the final configuration (P1: fatima zahrae)   date: 2026-11-22
+Config / commit:      configs/final_resnet18.yaml, commit $commit
+Question:             What are the cold and steady-state epoch times of the final pipeline, and how variable are they across 3 repeats?
+Prediction:           Steady epoch (epochs 1+): about 5 to 12 s, which is about 8 to 19 times faster than the baseline steady epoch (92.9 s +/- 2.2).
+                      Reason: with the cache and GPU preprocessing, loading (63.5 percent of the baseline epoch) almost disappears. ResNet18 forward + backward is about 5.4 GFLOPs per image, so 2116 images are about 11 TFLOP per epoch, which a laptop RTX 3050 with mixed precision should do in roughly 3 to 8 s. Validation and the data loader add a little. This is an estimate, not a measurement.
+                      Cold epoch (epoch 0): 2 to 6 s slower than a steady epoch, because of CUDA start-up and cuDNN autotuning.
+                      setup_time_s: run 1 about 40 s if the cache is built in setup (bench_cache.py needed 27.0 s for the 2116 train images, so about 38 s scaled to 2999, a computed value). Runs 2 and 3 should reuse the cache and take a few seconds.
+                      Variability: std below about 5 percent of the mean between runs. A laptop GPU can throttle, so it may be higher.
+                      GPU peak memory: about 1 to 2 GB (low confidence).
+Command:              see Step 4 of this procedure (3 runs, seeds 42, 43, 44)
+Result / Prediction vs result / Explanation / Decision: see the entry "A7.5 Result" below.
+
+### A7.5 Result: benchmark protocol, final configuration vs baseline (P1: Fatima zahrae)   date: 2026-11-25
+Config / commit:      configs/final_resnet18.yaml, commit $commit (HEAD when writing; the runs were made on 2026-11-24)
+Prediction:           see the entry "A7.5 Prediction" above (written before the runs).
+Command:              python src/train.py --config <config> --device cuda --run A75_final_r<1..3> --monitor
+                      configs: final_resnet18.yaml (seed 42), exp_final_seed43.yaml, exp_final_seed44.yaml. Baseline: results/baseline, 1 run (no std).
+Protocol:             Epoch 0 = cold, epochs 1-4 = steady-state. 3 runs of the final configuration, 5 epochs each, charger plugged in, Best performance, 60 s pause between runs.
+                      cold_epoch_s and steady_epoch_s are train time + validation time of the epoch.
+Result:               run          setup_s   cold_s   steady_s   wall_s   best val_f1   peak GPU mem
+                      final r1      63.62     57.94    38.84     277.11     0.5305        614 MB
+                      final r2       0.46     56.26    38.84     212.31     0.5353        614 MB
+                      final r3       0.48     58.01    38.83     213.94     0.5346        614 MB
+                      final mean    21.52     57.40    38.839    234.45     0.533
+                      final std     36.46      0.99     0.007     36.95     0.003
+                      baseline       2.52    112.54   112.27     564.37     0.3356 (val_f1 at epoch 4; val_acc 0.3859)   none (CPU)
+                      Steady epoch split: final = 38.42 s training + 0.41 s validation. Baseline = 92.91 s training (mean of epochs 1-4) + about 19.36 s validation (derived: 112.27 - 92.91).
+                      Throughput: training 55 img/s (final) vs 22 img/s (baseline); validation about 1030 img/s vs about 21 img/s.
+                      Speedups (baseline / final): steady epoch 112.27 / 38.84 = 2.89x. Training only 92.91 / 38.42 = 2.42x. Validation about 47x. Cold epoch 112.54 / 57.40 = 1.96x. Wall time of 5 epochs 564.37 / 234.45 = 2.41x (all runs) and 564.37 / 213.12 = 2.65x (runs 2-3, cache already built).
+Prediction vs result: Steady epoch predicted 5-12 s, measured 38.84 s: 3.2 times above my upper bound. The predicted speedup of 8-19x became 2.89x (2.42x for training only). Wrong.
+                      Cold epoch predicted +2-6 s over steady, measured +18.6 s (57.40 - 38.84). Wrong.
+                      Setup of run 1 predicted about 40 s, measured 63.6 s. Wrong. Runs 2-3 predicted a few seconds, measured 0.46 and 0.48 s. Right (the cache is reused).
+                      Variability predicted below 5 percent, measured 0.007 s between runs on the steady epoch (0.02 percent) and 0.99 s on the cold epoch (1.7 percent). Right.
+                      GPU peak memory predicted 1-2 GB (low confidence), measured 0.61 GB. Wrong.
+Explanation:          Steady epoch: the final epoch is only 2.4-2.9x faster, so loading is not the only cost. My FLOP estimate used 5.4 GFLOP per image for forward + backward; ResNet18 at 224x224 (if the final config uses that size, not checked) is about 1.8 GMACs forward, about 11 GFLOP forward + backward, twice my figure.
+                      Open question: validation runs at about 1030 img/s while training runs at 55 img/s. Training costs about 3 times a forward pass, which would predict about 340 img/s, so training is about 6x slower than expected. Possible causes, none tested: validation uses a larger batch size, the train loader, the optimizer or GradScaler steps, or GPU throttling. A7.7 (profile_gpu.py) and the GPU monitor must find the cause.
+                      Cold epoch: epoch 0 of run 1 takes 48.89 s of training against 38.42 s steady (+10.5 s) and its validation takes 9.05 s against 0.41 s (+8.6 s); the first validation ran at 47 img/s against about 1030 img/s later. This points to one-time start-up costs (CUDA, cuDNN autotuning, lazy initialization); I did not test which one.
+                      Setup: run 1 took 63.62 s. It includes building the decoded-image cache (bench_cache.py needed 27.0 s for the 2116 train images, about 38 s scaled to 2999 images, a computed value) and probably the one-time download of the pretrained ResNet18 weights, which the run 1 console shows; I did not time the parts. Runs 2-3 reuse the cache.
+Limitations:          This is not a pure GPU speedup: the final configuration also changes the model (ResNet18), AMP, channels_last and GPU preprocessing; A6.10 and the A7.6 ablation separate them. The baseline has one run, so no std. Best val_f1 is the best epoch chosen on the validation set. The final model overfits (train_acc about 0.96, val_acc about 0.52). Only 3 runs of 5 epochs on one laptop GPU. Not yet verified: that the timing code synchronizes CUDA, that train_time includes the host-to-device copies, and the GPU clocks during the runs.
+Decision:             Report the steady epoch both ways (training only 2.42x, training + validation 2.89x). Do not claim the GPU is the limit. Next: A7.7 re-profile of the final run to explain the 55 img/s, and the A7.6 ablation.
+### A7.6 Prediction: ablation of the final configuration (P1: Fatima zahrae)   date:2026-11-24
+Config / commit:      configs/final_resnet18.yaml, commit $commit
+Question:             Starting from the final configuration (steady epoch 38.84 s, val_f1 0.533 +/- 0.003, 614 MB), what happens when one optimization is switched off at a time?
+Prediction:           1) cache off (data.cache_dir null): the biggest loss. Without the cache loading costs about 54 ms per image (bench_cache.py), so 2 workers deliver a batch of 32 in about 0.87 s, while the training phase already needs about 0.58 s per batch. The loader becomes the limit: epoch about 55 to 65 s (+40 to +70 percent). F1 unchanged (same pixels).
+                      2) amp off: if the GPU compute is the limit, +10 to +60 percent in epoch time and +30 to +100 percent peak memory (fp32 activations). If something else limits the 55 img/s (my open question), the change will be near 0. F1 within +/- 0.01.
+                      3) gpu_preprocess off: CPU does crop, CLAHE and normalize: 2 to 3.4 ms per image in A2.5, so +2 to +10 s per epoch, plus 4 times more bytes copied (float32 instead of uint8). F1 within +/- 0.015 (the GPU CLAHE is not bit-identical to OpenCV).
+                      4) channels_last off: between -10 and +15 percent, probably small on this GPU. F1 unchanged.
+                      Expected ranking of the damage: cache > amp > gpu_preprocess > channels_last.
+                      A single run per ablation: F1 differences below about 0.01 are inside seed noise (std 0.003 over 3 seeds) and must not be reported as effects.
+Command:              python src/train.py --config configs\exp_<name>_off.yaml --device cuda --run A76_<name>_off --monitor
+Result:               see the entry "A7.6 Result" below
+Prediction vs result: see the entry "A7.6 Result" below
+Explanation:          see the entry "A7.6 Result" below
+Decision:             see the entry "A7.6 Result" below
+### A7.6 Result: ablation of the final configuration (P1: Fatima zahrae)   date: 2026-11-25
+Config / commit:      configs/final_resnet18.yaml, commit e93222f
+Prediction:           see the entry "A7.6 Prediction" above (written before the runs).
+Command:              python src/train.py --config configs\exp_<name>_off.yaml --device cuda --run A76_<name>_off --monitor
+                      Reference: A75_final_r1 and a fresh run A76_final_ref (same config, same day).
+Protocol:             5 epochs, seed 42, one run per ablation, same laptop and conditions as A7.5. Steady = epochs 1-4.
+Result:               run                    cold_s  steady_s  train_s  val_s  best_f1  mem_mb  wall_s
+                      A75_final_r1            57.94    38.84    38.42   0.42   0.5305    614    277.1
+                      A76_final_ref             -        -      38.46*    -    0.5305     -     220.8      (*mean of epochs 1-4 from the console: 38.44, 38.51, 38.45, 38.44)
+                      A76_amp_off             27.92     5.97     5.43   0.54   0.3323    721     52.5
+                      A76_channels_last_off   23.38     6.12     5.64   0.47   0.5408    616     48.5
+                      A76_cache_off             -        -      47.19*    -    0.3047     -     298.9      (*mean of epochs 1-4 from the console: 48.78, 47.39, 46.47, 46.10; 40-46 img/s)
+                      A76_gpu_preprocess_off  NOT RUN (gpu_preprocess is a command-line flag of train.py, not a config key).
+                      Changes against A75_final_r1 (steady epoch / training phase / memory):
+                      amp_off              -84.6 percent / -85.9 percent (7.1x faster) / +17.4 percent
+                      channels_last_off    -84.2 percent / -85.3 percent (6.8x faster) / +0.3 percent
+                      cache_off            training phase +22.8 percent (47.19 vs 38.42 s); wall +35 percent against A76_final_ref (298.9 vs 220.8 s)
+                      Flag proof: console line shows amp=False (amp_off) and channels_last=False (channels_last_off), and the make_cfg.py line "changed train.channels_last : True -> False". The cache_off console prints no cache flag; its config was not generated in this session.
+Prediction vs result: 1) cache off: predicted epoch 55-65 s (+40 to +70 percent), F1 unchanged. Measured: training phase +23 percent (about 47 s), below my range. F1 0.3047 (-0.226): wrong, unexplained.
+                      2) amp off: predicted +10 to +60 percent epoch time, +30 to +100 percent memory, F1 within 0.01. Measured: epoch time -85 percent (faster, wrong direction), memory +17 percent (below my range), F1 0.3323 (-0.198, wrong, unexplained).
+                      3) gpu_preprocess off: not run, no prediction can be checked.
+                      4) channels_last off: predicted -10 to +15 percent, F1 unchanged. Measured: epoch time -84 percent (far outside my range), memory +0.3 percent, F1 +0.0103 (0.5408 vs 0.5305), at the edge of my 0.01 noise rule, so not claimed as an effect.
+                      Ranking predicted: cache > amp > gpu_preprocess > channels_last (as damage). Measured: only cache off makes training slower. Switching off amp or channels_last makes it much faster. Wrong.
+Explanation:          Reference check: A76_final_ref reproduced A75 (38.44-38.51 s per training epoch, best val_f1 0.5305), so the 55 img/s of the final configuration is real and reproducible.
+                      Why amp and channels_last behave this way: the A7.7 profile of the final configuration shows the GPU 93.5 percent busy and about 89 percent of kernel time in cuDNN batch-norm kernels. Turning off either flag gives 5.4-5.6 s per epoch (340-390 img/s). My reading is that the slowness comes from the combination AMP + channels_last (a slow half-precision batch-norm path), so each ablation removes the combination and measures its cost, not the cost of the single flag. This is a hypothesis: the profile ran only the slow configuration, and the amp_off config is unverified (see Limitations).
+                      Cache off: the run is about 8 times slower per epoch than the two fast ablations, so loading limits it. At about 0.70 s per batch (47.19 s / 67 batches, derived) the loader is slower than the GPU step of the final configuration (about 0.57 s per batch), so epoch time rises by
+### A7.7 Prediction: re-profile of the final configuration (P1: fatima zahrae )   date: 2026-11-24
+Config / commit:      configs/final_resnet18.yaml, commit $commit
+Question:             Which stage dominates now, is the GPU idle between steps, and how much of the step is the host-to-device copy?
+Prediction:           Open question from A7.5: training runs at 55 img/s (0.58 s per batch of 32) while validation runs at about 1030 img/s, which is about 6 times slower than a 3x forward-cost estimate would give. I predict the GPU is idle for more than 40 percent of the training step, with the gaps between steps, and that the cause is outside the GPU kernels: the data loader (2 workers on Windows) or per-step CPU work (GradScaler, optimizer, Python overhead). Less likely: GPU throttling (it can be checked in the monitor file).
+                      Host-to-device copy: a uint8 batch of 32 images is 4.8 MB (32 x 224 x 224 x 3), about 0.4 to 1 ms at 5 to 12 GB/s, under 2 percent of a 0.58 s step.
+                      The bottleneck moved: in the baseline, loading was 63.5 percent of the epoch. In the final run I expect forward + backward (and the waiting for them) to dominate.
+Command:              python benchmarks/profile_gpu.py <arguments from --help>
+Result:               see the entry "A7.7 Result" below
+Prediction vs result: see the entry "A7.7 Result" below
+Explanation:          see the entry "A7.7 Result" below
+Decision:             see the entry "A7.7 Result" below
+### A7.7 Result: re-profile of the final configuration (P1: Fatima zahrae)   date: 2026-11-25
+Config / commit:      configs/final_resnet18.yaml, commit <hash>
+Prediction:           see the entry "A7.7 Prediction" above (written before the run).
+Command:              python benchmarks/profile_gpu.py --config configs\final_resnet18.yaml --out results\A77_profiler | Tee-Object -FilePath results\A77_profile_console.txt
+                      Defaults: 5 warmup steps, 15 profiled steps, batch 32, RTX 3050 6GB Laptop GPU, amp=True, channels_last=True, gpu_preprocess=True.
+Protocol:             One profile run, 15 steps after 5 warmup steps. Reference: A76_final_ref (same config, run on 2026-11-25): steady training epoch 38.44-38.51 s (55 img/s), best val_f1 0.5305, identical to A75_final_r1.
+Result:               wall per step              622.7 ms (9340 ms / 15)
+                      GPU kernel time per step   588.1 ms (8820.9 ms / 15)
+                      GPU busy                   8729.1 ms of 9340.2 ms = 93.5 percent; GPU idle fraction 0.065 (6.5 percent)
+                      Host-to-device copy        8.07 ms in total = 0.54 ms per step; 72.26 MB in total = 4.82 MB per step (about 9.0 GB/s); 0.09 percent of the step
+                      Device-to-host copy        0.036 ms in total
+                      Top GPU operations (Self CUDA):
+                        cudnn_batch_norm_backward   4.759 s   54.5 percent   300 calls   15.9 ms per call
+                        cudnn_batch_norm (forward)  3.082 s   35.3 percent   300 calls   10.3 ms per call
+                        convolution backward        0.266 s    3.0 percent   0.89 ms per call
+                        convolution forward         0.128 s    1.5 percent   0.43 ms per call
+                        AdamW step                  0.099 s    1.1 percent
+                      Batch norm forward + backward = 7.84 s of 8.82 s kernel time = about 89 percent. The batch-norm kernels are cuDNN half-precision kernels (bn_fw_tr / bn_bw, type half).
+                      Related measurements from A7.6 (single runs, seed 42): same config with channels_last=False: 5.64 s training per epoch (374 img/s), with amp=False: 5.42 s (390 img/s).
+Prediction vs result: GPU idle more than 40 percent: measured 6.5 percent. Wrong.
+                      Cause outside the GPU kernels (data loader, GradScaler, optimizer, Python): wrong. The loader keeps the GPU fed; the optimizer step is 1.1 percent of kernel time.
+                      Host-to-device copy 0.4-1 ms, under 2 percent of the step: measured 0.54 ms, 0.09 percent. Right (4.82 MB per step also matches my 4.8 MB).
+                      Forward + backward dominate after the bottleneck moved: right in direction (GPU busy 93.5 percent), wrong in kind: I expected convolutions; 89 percent is batch norm and only about 4.5 percent is convolution.
+                      GPU throttling (less likely): not checked, the monitor file of this run was not analyzed.
+Explanation:          The 55 img/s is not a loading problem and not a GPU-idle problem. The GPU is busy, and almost all of its time goes into the cuDNN batch-norm kernels in training mode, which are about 24 times slower per call than a convolution (10.3 ms vs 0.43 ms). Per step that is about 205 ms forward and 317 ms backward of 588 ms of kernel time.
+                      The A7.6 runs point at the combination of AMP and channels_last: turning either off gives 5.4-5.6 s per epoch, the same size as my A7.5 prediction (5-12 s) and about 340-390 img/s, which matches the 3x-forward estimate. This also explains the open question of A7.5: validation runs at 1030 img/s because batch norm there uses running statistics (eval mode, a different and apparently fast kernel) and has no backward pass.
+                      Not tested: that the slow kernels are the channels_last half-precision path (this profile ran only the slow config); the cause inside cuDNN or the driver (version-specific behaviour is possible); the CUDA clocks.
+Limitations:          One profile of 15 steps on one laptop GPU. Wall per step (622.7 ms) is about 8 percent above the 574 ms per batch of the real training loop (38.44 s / 67 batches, derived), which is profiler overhead. The comparison with channels_last off and amp off comes from single 5-epoch runs without a profile; the amp_off configuration is of unknown content (its F1 0.33 is unexplained, see A7.6). summary.json reports idle as the part of the profiled wall time not covered by GPU kernels, and I did not verify the definition beyond the code header.
+Decision:             The final configuration as written (AMP + channels_last) is a pessimization on this GPU: it is about 6.8x slower in the training phase than the same config with channels_last off, with val_f1 0.5408 vs 0.5305 (inside the 0.01 noise band, so no accuracy claim). Proposal for the team: change channels_last to false in the final config, then repeat A7.5 (3 seeds) for the new final configuration. Next: profile exp_channels_last_off.yaml to confirm that batch norm no longer dominates, and read the GPU monitor file for throttling.
+### A7.8 Prediction: test-set evaluation, baseline and final model (P1: fatima zahrae)   date: 2026-11-24
+Config / commit:      commit $commit
+Question:             What are accuracy, macro-precision, macro-recall and macro-F1 of the baseline and of the final model on the test set (458 images)?
+Prediction:           Baseline (val_acc 0.386, val_f1 0.336 at the last epoch): test accuracy 0.34 to 0.42, macro-F1 0.28 to 0.37.
+                      Final model (val_acc about 0.53, best val_f1 0.5305): test accuracy 0.47 to 0.53, macro-F1 0.45 to 0.52. Reason: the checkpoint is chosen by the best validation F1, which is slightly optimistic, so the test score should sit a little below it; with 458 images one standard deviation is about 2.3 points.
+                      The final model overfits (train_acc about 0.96, val_acc about 0.52), so I expect no large jump from the baseline's relative gain on validation.
+                      The confusion matrix should show confusion mostly between neighbouring severity classes.
+Command:              python src/evaluate.py <arguments from --help>, run once per model, output saved in results\A78_eval_baseline.txt and results\A78_eval_final.txt
+Result:               see the entry "A7.8 Result" below
+Prediction vs result: see the entry "A7.8 Result" below
+Explanation:          see the entry "A7.8 Result" below
+Decision:             see the entry "A7.8 Result" below
+
 ### A2.6 Rank the bottlenecks and compute the Amdahl bound
 
 - **Config / commit:** baseline profile, `results/profile_stages.json` (produced by A2.4, `benchmarks/profile_baseline.py`), machine: Colab T4 (trial run), commit 6c43b90
@@ -996,3 +1161,8 @@ Decision:             Enable `amp: true` and `channels_last: true` in `configs/o
   - **Wrong for a benchmark:** in the real pipeline the workers prepare the next batches while the main process trains, so loading and training overlap. With `num_workers=0` they run one after the other, so the epoch looks longer than it really is; cProfile also adds its own overhead. Evidence: the profiled epoch took 167.7 s, the real baseline epoch 112.3 s.
 - **Q3. A stage takes 18% of the baseline time. What is the largest possible end-to-end speedup from accelerating only that stage?**
   - Amdahl: `1 / (1 − 0.18) = 1 / 0.82 ≈ 1.22×`, reached only if that stage became instant. Even a 100× faster version of an 18% stage cannot make the whole pipeline more than 22% faster.
+
+### A7.1 Tests on the GPU (P1: Fatima zahrae)   date: 2026-11-27
+Commit:               271474c
+Command:              python -m pytest tests -v   (device: RTX 3050 6GB Laptop GPU)
+Result:               ======================== 24 passed, 1 skipped in 5.26s ========================
